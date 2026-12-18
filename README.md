@@ -65,6 +65,11 @@ Run the unit tests to validate the core functionality:
 python -m pytest tests/
 ```
 
+The database migration test for PostgreSQL runs only when `TEST_POSTGRES_URL` points at an empty PostgreSQL database (it drops and recreates the rankings tables there):
+```bash
+TEST_POSTGRES_URL=postgresql://user@localhost/rankings_test python -m pytest tests/
+```
+
 ## Deployment
 The app is deployed on Render. To deploy your own instance:
 - Push code to a GitHub repository.
