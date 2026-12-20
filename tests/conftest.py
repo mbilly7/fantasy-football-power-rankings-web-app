@@ -8,8 +8,10 @@ import database
 
 
 @pytest.fixture(autouse=True)
-def test_db():
+def test_db(monkeypatch):
     """Point the database module at a fresh in-memory SQLite DB for every test, then restore the previous binding."""
+    # Start every test with no saved league, even when a local .env sets LEAGUE_ID. Tests set it as they need.
+    monkeypatch.delenv("LEAGUE_ID", raising=False)
     previous_bind = database.Session.kw.get("bind")
     engine = database.init_db("sqlite://")
     yield engine
