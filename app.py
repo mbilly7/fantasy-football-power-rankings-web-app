@@ -33,6 +33,8 @@ logging.basicConfig(
 app = Flask(__name__)
 app.logger.setLevel(logging.INFO)
 logger = logging.getLogger(__name__)
+# Load .env before init_db(), which labels rankings saved before multi-league support with LEAGUE_ID.
+load_dotenv()
 init_db()
 EARLIEST_PLAUSIBLE_ESPN_SEASON = 2000
 # ESPN's season endpoint 404s for seasons before this; they're only served by the leagueHistory endpoint.
@@ -186,10 +188,12 @@ def fetch_season_or_record_failure(league_id, season, swid, espn_s2, http_status
     except requests.HTTPError as exc:
         status_code = exc.response.status_code if exc.response is not None else None
         logger.info("Season %s: ESPN returned HTTP %s", season, status_code)
-        upsert_season_sync_status(season, discovered=False, status=f"{http_status_prefix}{status_code or 'error'}")
+        upsert_season_sync_status(
+            league_id, season, discovered=False, status=f"{http_status_prefix}{status_code or 'error'}"
+        )
     except Exception:
         logger.exception("Season %s: unexpected error fetching ESPN data", season)
-        upsert_season_sync_status(season, discovered=False, status=error_status)
+        upsert_season_sync_status(league_id, season, discovered=False, status=error_status)
     return None
 
 
@@ -290,18 +294,18 @@ def probe_season(league_id, season, swid=None, espn_s2=None):
     week_options = describe_completed_weeks(data)
     if not week_options:
         logger.info("Season %s: ESPN responded but no completed weeks found", season)
-        upsert_season_sync_status(season, discovered=False, status="no_completed_weeks")
+        upsert_season_sync_status(league_id, season, discovered=False, status="no_completed_weeks")
         return False
 
     logger.info("Season %s: discovered with %d completed week(s)", season, len(week_options))
-    save_season_weeks(season, week_options)
-    upsert_season_sync_status(season, discovered=True, status="available")
+    save_season_weeks(league_id, season, week_options)
+    upsert_season_sync_status(league_id, season, discovered=True, status="available")
     return True
 
 
 def discover_available_seasons(league_id, swid=None, espn_s2=None):
-    sync_map = get_season_sync_status_map()
-    seasons_with_week_lists = set(get_all_season_weeks())
+    sync_map = get_season_sync_status_map(league_id)
+    seasons_with_week_lists = set(get_all_season_weeks(league_id))
     discovered = []
 
     now = datetime.now(timezone.utc)
@@ -319,18 +323,19 @@ def discover_available_seasons(league_id, swid=None, espn_s2=None):
             discovered.append(season)
 
     if not discovered:
-        discovered = get_discovered_seasons()
+        discovered = get_discovered_seasons(league_id)
 
     logger.info("Discovery complete — available seasons: %s", sorted(discovered, reverse=True))
     return sorted(set(discovered), reverse=True)
 
 
-def mark_season_backfilled(season, status):
+def mark_season_backfilled(league_id, season, status):
     upsert_season_sync_status(
+        league_id,
         season,
         discovered=True,
         backfilled=True,
-        max_week_backfilled=max(get_available_weeks(season)),
+        max_week_backfilled=max(get_available_weeks(league_id, season)),
         status=status,
     )
 
@@ -347,8 +352,8 @@ def ensure_week_snapshot(league_id, season, requested_week=None, swid=None, espn
     """
     # Fast path: if requesting a specific week that's already cached (along with the season's
     # week list for the picker), skip all ESPN calls.
-    if requested_week is not None and get_season_weeks(season) is not None:
-        cached_rankings, _ = get_rankings(season, requested_week)
+    if requested_week is not None and get_season_weeks(league_id, season) is not None:
+        cached_rankings, _ = get_rankings(league_id, season, requested_week)
         if cached_rankings:
             logger.info("Cache hit for season=%s week=%s — skipping ESPN fetch", season, requested_week)
             return Snapshot(season=season, week=requested_week)
@@ -362,9 +367,9 @@ def ensure_week_snapshot(league_id, season, requested_week=None, swid=None, espn
 
     week_options = describe_completed_weeks(espn_data)
     if not week_options:
-        upsert_season_sync_status(season, discovered=False, status="snapshot_no_completed_weeks")
+        upsert_season_sync_status(league_id, season, discovered=False, status="snapshot_no_completed_weeks")
         return None
-    save_season_weeks(season, week_options)
+    save_season_weeks(league_id, season, week_options)
 
     completed_weeks = [option["week"] for option in week_options]
     latest_week = completed_weeks[-1]
@@ -373,9 +378,9 @@ def ensure_week_snapshot(league_id, season, requested_week=None, swid=None, espn
         return None
     snapshot = Snapshot(season=season, week=target_week)
 
-    cached_rankings, _ = get_rankings(season, target_week)
+    cached_rankings, _ = get_rankings(league_id, season, target_week)
     if cached_rankings:
-        mark_season_backfilled(season, status="snapshot_cached")
+        mark_season_backfilled(league_id, season, status="snapshot_cached")
         return snapshot
 
     # FantasyPros only offers current ROS data, so it only applies to the latest week of a season
@@ -389,8 +394,8 @@ def ensure_week_snapshot(league_id, season, requested_week=None, swid=None, espn
         # FantasyPros failed this time. Show these rankings without ROS, but don't cache them,
         # so the next request tries FantasyPros again.
         return replace(snapshot, uncached_rankings=weekly_rankings)
-    save_rankings(target_week, season, weekly_rankings)
-    mark_season_backfilled(season, status="snapshot_computed")
+    save_rankings(league_id, target_week, season, weekly_rankings)
+    mark_season_backfilled(league_id, season, status="snapshot_computed")
     return snapshot
 
 
@@ -481,9 +486,11 @@ def load_first_available_snapshot(config, candidate_seasons, week):
     raise RequestError("No completed matchup weeks available for this season yet", 404)
 
 
-def get_week_options(season):
-    """Week picker options for a season, falling back to plain labels for its cached weeks."""
-    return get_season_weeks(season) or [{"week": w, "label": f"Week {w}"} for w in get_available_weeks(season)]
+def get_week_options(league_id, season):
+    """Week picker options for a league's season, falling back to plain labels for its cached weeks."""
+    return get_season_weeks(league_id, season) or [
+        {"week": w, "label": f"Week {w}"} for w in get_available_weeks(league_id, season)
+    ]
 
 
 @app.route("/")
@@ -492,7 +499,7 @@ def index():
     selection = parse_selection(request.args)
 
     discovered_seasons = discover_available_seasons(config.league_id, swid=config.swid, espn_s2=config.espn_s2)
-    known_seasons = sorted(set(discovered_seasons + get_available_seasons()), reverse=True)
+    known_seasons = sorted(set(discovered_seasons + get_available_seasons(config.league_id)), reverse=True)
     logger.info("Known seasons: %s", known_seasons)
 
     candidate_seasons = build_candidate_seasons(selection.season, known_seasons)
@@ -501,16 +508,16 @@ def index():
     if snapshot.uncached_rankings:
         ranked_teams, saved_updated_at = snapshot.uncached_rankings, None
     else:
-        ranked_teams, saved_updated_at = get_rankings(snapshot.season, snapshot.week)
+        ranked_teams, saved_updated_at = get_rankings(config.league_id, snapshot.season, snapshot.week)
     if not ranked_teams:
         logger.error("Rankings missing from DB after snapshot — season=%s week=%s", snapshot.season, snapshot.week)
         raise RequestError("Unable to load rankings from cache after calculation", 500)
 
     available_seasons = sorted(set(known_seasons + [snapshot.season]), reverse=True)
-    saved_week_options = get_all_season_weeks()
+    saved_week_options = get_all_season_weeks(config.league_id)
     # Lets the page swap the week picker's options when a different season is chosen.
     season_week_options = {season: saved_week_options.get(season) for season in available_seasons}
-    week_options = get_week_options(snapshot.season)
+    week_options = get_week_options(config.league_id, snapshot.season)
     season_week_options[snapshot.season] = week_options
     week_labels = {option["week"]: option["label"] for option in week_options}
 
@@ -528,6 +535,5 @@ def index():
     )
 
 if __name__ == "__main__":
-    load_dotenv()
     debug_mode = os.environ.get("FLASK_DEBUG", "").strip().lower() in {"1", "true", "yes", "on"}
     app.run(host='0.0.0.0', port=int(os.environ.get('PORT', 5001)), debug=debug_mode)

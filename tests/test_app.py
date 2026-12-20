@@ -76,7 +76,7 @@ def test_index_defaults_to_latest_cached_season_without_league_season(
 
     assert response.status_code == 200
     assert b"Showing season 2024, Week 1." in response.data
-    mock_get_rankings.assert_called_once_with(2024, 1)
+    mock_get_rankings.assert_called_once_with("123", 2024, 1)
 
 
 @patch("app.get_all_season_weeks", return_value={})
@@ -130,7 +130,7 @@ def test_index_falls_back_to_previous_season_when_current_has_no_completed_weeks
 
     assert response.status_code == 200
     assert b"Showing season 2025, Playoffs Round 3 (Week 17)." in response.data
-    mock_get_rankings.assert_called_once_with(2025, 17)
+    mock_get_rankings.assert_called_once_with("123", 2025, 17)
 
 
 @patch("app.fetch_espn_league_data")
@@ -311,4 +311,4 @@ def test_snapshot_not_cached_when_fantasypros_fails(mock_fetch_espn, _mock_fpros
 
     assert snapshot.week == 1
     assert [t["ros_strength"] for t in snapshot.uncached_rankings] == ["N/A", "N/A"]
-    assert get_rankings(2026, 1) == (None, None)  # retried on the next request
+    assert get_rankings("123", 2026, 1) == (None, None)  # retried on the next request
