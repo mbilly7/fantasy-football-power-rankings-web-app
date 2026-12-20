@@ -3,6 +3,7 @@ import json
 from datetime import datetime, timezone
 import os
 from sqlalchemy import create_engine, inspect, Column, Integer, DateTime, String, Text, text, UniqueConstraint, Boolean
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import declarative_base, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -27,6 +28,20 @@ class WeeklyRankings(Base):
     rankings = Column(Text)  # JSON string
     version = Column(Integer, nullable=True)  # RANKINGS_VERSION used to calculate the row
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class League(Base):
+    """A league the app serves. The default league is the one the home page shows."""
+    __tablename__ = "leagues"
+    id = Column(Integer, primary_key=True)
+    espn_league_id = Column(String(64), nullable=False, unique=True)
+    is_default = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
 
 
 class SeasonSyncStatus(Base):
@@ -173,6 +188,38 @@ def _add_league_ids(engine, league_id):
         )
 
 
+def _seed_default_league(engine, league_id):
+    """
+    Make league_id (from LEAGUE_ID) the default league, adding it if it isn't saved yet.
+    With no league_id the saved leagues are left as they are, so the app keeps serving its saved default.
+    """
+    if league_id is None or str(league_id).strip() == "":
+        return
+    league_id = _league_key(league_id)
+    try:
+        _save_default_league(engine, league_id)
+    except IntegrityError:
+        # Another worker starting at the same time added the league first. Its row is there now.
+        _save_default_league(engine, league_id)
+
+
+def _save_default_league(engine, league_id):
+    with sessionmaker(bind=engine)() as session:
+        league = session.query(League).filter_by(espn_league_id=league_id).first()
+        if league is None:
+            league = League(espn_league_id=league_id)
+            session.add(league)
+            session.flush()
+            logger.info("Added league_id=%s to the leagues table", league_id)
+        if not league.is_default:
+            session.query(League).filter(League.espn_league_id != league_id, League.is_default.is_(True)).update(
+                {League.is_default: False}, synchronize_session=False
+            )
+            league.is_default = True
+            logger.info("Set league_id=%s as the default league", league_id)
+        session.commit()
+
+
 def init_db(database_url=None, league_id=None):
     """
     Connect to the database, create any missing tables, and bind Session to it.
@@ -180,8 +227,8 @@ def init_db(database_url=None, league_id=None):
     Args:
         database_url (str, optional): SQLAlchemy URL. Defaults to DATABASE_URL, then a local SQLite file.
             "sqlite://" gives an in-memory database shared by all sessions (useful for tests).
-        league_id (str, optional): League to label rows saved before tables were keyed by league.
-            Defaults to LEAGUE_ID.
+        league_id (str, optional): League to label rows saved before tables were keyed by league,
+            and to save as the default league. Defaults to LEAGUE_ID.
 
     Returns:
         Engine: The engine Session is now bound to.
@@ -199,6 +246,7 @@ def init_db(database_url=None, league_id=None):
         Base.metadata.create_all(engine)
         _add_missing_columns(engine)
         _add_league_ids(engine, str(league_id) if league_id else None)
+        _seed_default_league(engine, league_id)
         with engine.connect() as connection:
             connection.execute(text("SELECT 1"))
     except Exception:
@@ -215,6 +263,13 @@ def _league_key(league_id):
     if league_id is None or str(league_id).strip() == "":
         raise ValueError("league_id is required")
     return str(league_id).strip()
+
+
+def get_default_league_id():
+    """The ESPN league ID of the default league, or None if no league is saved yet."""
+    with Session() as session:
+        league = session.query(League).filter_by(is_default=True).order_by(League.id).first()
+        return league.espn_league_id if league else None
 
 
 def save_rankings(league_id, week, season, rankings):

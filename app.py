@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 from power_rankings_generator import calculate_power_rankings, is_playoff_matchup
 from database import (
     init_db,
+    get_default_league_id,
     get_rankings,
     get_available_seasons,
     get_available_weeks,
@@ -33,7 +34,8 @@ logging.basicConfig(
 app = Flask(__name__)
 app.logger.setLevel(logging.INFO)
 logger = logging.getLogger(__name__)
-# Load .env before init_db(), which labels rankings saved before multi-league support with LEAGUE_ID.
+# Load .env before init_db(), which saves LEAGUE_ID as the default league (and labels rankings saved
+# before multi-league support with it).
 load_dotenv()
 init_db()
 EARLIEST_PLAUSIBLE_ESPN_SEASON = 2000
@@ -400,23 +402,34 @@ def ensure_week_snapshot(league_id, season, requested_week=None, swid=None, espn
 
 
 def load_config():
+    """
+    The league to show and how to reach it. The league comes from the leagues table (seeded from LEAGUE_ID
+    when the app starts), falling back to LEAGUE_ID if no league is saved. SWID, ESPN_S2 and FANTASYPROS_KEY
+    stay in the environment for now and belong to that league.
+    """
+    league_id = get_default_league_id()
+    league_source = "leagues table"
+    if not league_id and os.getenv("LEAGUE_ID", "").strip():
+        league_id = os.getenv("LEAGUE_ID").strip()
+        league_source = "LEAGUE_ID"
     config = Config(
-        league_id=os.getenv("LEAGUE_ID"),
+        league_id=league_id,
         swid=os.getenv("SWID"),
         espn_s2=os.getenv("ESPN_S2"),
         fantasypros_key=os.getenv("FANTASYPROS_KEY"),
     )
     logger.info(
-        "Request received — LEAGUE_ID=%s SWID=%s ESPN_S2=%s FANTASYPROS_KEY=%s",
+        "Request received — league_id=%s (from %s) SWID=%s ESPN_S2=%s FANTASYPROS_KEY=%s",
         config.league_id or "MISSING",
+        league_source if config.league_id else "nowhere",
         "set" if config.swid else "MISSING",
         "set" if config.espn_s2 else "MISSING",
         "set" if config.fantasypros_key else "MISSING",
     )
 
     if not config.league_id:
-        logger.error("Aborting: LEAGUE_ID is not set in the environment")
-        raise RequestError("LEAGUE_ID must be set in the environment", 400)
+        logger.error("Aborting: no league saved and LEAGUE_ID is not set in the environment")
+        raise RequestError("No league is set up. Set LEAGUE_ID in the environment and restart the app.", 400)
     if not (config.swid and config.espn_s2):
         logger.warning("SWID/ESPN_S2 not set — requests may fail for private leagues")
     return config

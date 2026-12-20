@@ -51,7 +51,9 @@ A web application that generates and displays fantasy football power rankings ba
    LEAGUE_ID=your_league_id
    FANTASYPROS_KEY=your_fantasypros_key
    ```
-   `LEAGUE_ID` is required. Season/week are selected in the UI and default to the latest available cached or completed data.
+   Season/week are selected in the UI and default to the latest available cached or completed data.
+
+   On startup the app saves `LEAGUE_ID` in its database (the `leagues` table) as the default league, and every page load reads the league from there. `LEAGUE_ID` is needed for the first start; after that the saved league keeps working without it. Changing `LEAGUE_ID` and restarting switches the default league (the old league's row and cached rankings stay saved). `SWID`, `ESPN_S2` and `FANTASYPROS_KEY` are still read from the environment and apply to the default league.
 
 4. Run the app locally:
    ```bash
