@@ -290,25 +290,3 @@ def test_fetch_fantasypros_data_failure_returns_none_without_logging_key(mock_ge
 
     assert "HTTP 403" in caplog.text
     assert "SECRET-KEY" not in caplog.text
-
-
-@patch("app.fetch_fantasypros_data", return_value=None)
-@patch("app.fetch_espn_league_data")
-def test_snapshot_not_cached_when_fantasypros_fails(mock_fetch_espn, _mock_fpros):
-    from app import ensure_week_snapshot
-    from database import get_rankings
-
-    teams = [{"id": i, "name": f"Team {i}", "record": {"overall": {"wins": 0, "losses": 0, "ties": 0}}} for i in (1, 2)]
-    schedule = [
-        {"matchupPeriodId": 1, "playoffTierType": "NONE", "winner": "HOME",
-         "home": {"teamId": 1, "totalPoints": 100.0}, "away": {"teamId": 2, "totalPoints": 90.0}},
-        {"matchupPeriodId": 2, "playoffTierType": "NONE", "winner": "UNDECIDED",
-         "home": {"teamId": 1, "totalPoints": 0.0}, "away": {"teamId": 2, "totalPoints": 0.0}},
-    ]
-    mock_fetch_espn.return_value = {"teams": teams, "schedule": schedule}
-
-    snapshot = ensure_week_snapshot("123", 2026, fantasypros_key="key")
-
-    assert snapshot.week == 1
-    assert [t["ros_strength"] for t in snapshot.uncached_rankings] == ["N/A", "N/A"]
-    assert get_rankings("123", 2026, 1) == (None, None)  # retried on the next request

@@ -11,6 +11,7 @@ A web application that generates and displays fantasy football power rankings ba
 - **Power Rankings Calculation**: Computes rankings using weighted metrics (record, PPG, consistency, overall wins, ROS strength) with tie-handling for accurate positioning.
 - **Table Display**: Presents rankings in a clean, sortable table with columns for team name, record, overall wins, consistency, PPG, ROS strength, and PR score.
 - **Historical Picker**: Season/week selectors cover historical seasons and regular-season weeks; week snapshots are calculated on demand and then served from cache.
+- **Weekly Posting**: Each week's rankings are posted once, on the Wednesday at 6 AM ET after the week ends (after waivers clear), then saved and never recalculated. See [Weekly posting](#weekly-posting).
 
 ## Screenshots
 ![Fantasy Football Power Rankings](screenshots/app-screenshot.png)
@@ -60,6 +61,13 @@ A web application that generates and displays fantasy football power rankings ba
    python app.py
    ```
    Visit `http://localhost:5000` to view the rankings.
+
+## Weekly posting
+The latest completed week of a season in progress is calculated and saved once, from **Wednesday 6 AM ET** on. From Monday until then, the page keeps showing the previous week, with a note saying when the new week will be posted, and the new week stays out of the week picker. Past weeks and finished seasons are still calculated on demand the first time they're viewed, then served from the database.
+
+- **When it's posted:** the GitHub Actions workflow in `.github/workflows/post-weekly-rankings.yml` calls `POST /tasks/post-week` every Wednesday morning. If that call doesn't run, the first page visit after 6 AM ET posts the week instead. To post by hand, run the workflow from the Actions tab, or locally run `flask --app app post-week`.
+- **ROS strength:** FantasyPros rest-of-season ranks are only used while regular-season games are left to play. The last regular-season week and playoff rounds are posted without them. If FantasyPros has no ranks when a regular-season week is due, the app keeps trying on later requests and posts the week without ROS from Thursday 6 AM ET.
+- **Changing the time:** `POSTING_WEEKDAY`, `POSTING_HOUR` and `POSTING_TIMEZONE` in `app.py`, plus the workflow's schedule (in UTC).
 
 ## Testing
 Run the unit tests to validate the core functionality:

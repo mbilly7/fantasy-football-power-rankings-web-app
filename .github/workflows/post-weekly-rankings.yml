@@ -1,0 +1,26 @@
+# Posts the latest completed week's power rankings on Wednesday at 6 AM Eastern, after waivers clear.
+# GitHub schedules run in UTC, so this runs at both 10:00 UTC (6 AM during daylight time) and 11:00 UTC
+# (6 AM during standard time). The app only posts a week once it's 6 AM ET, so the extra run does nothing.
+# If a run is missed, the first page visit after 6 AM posts the week instead.
+name: Post weekly rankings
+
+on:
+  schedule:
+    - cron: "0 10 * * 3"
+    - cron: "0 11 * * 3"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  post-week:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ask the app to post the week
+        env:
+          APP_URL: https://fantasy-football-power-rankings-web-app.onrender.com
+        # Retries cover the minute or so a sleeping Render free instance takes to start.
+        run: >-
+          curl --silent --show-error --fail-with-body
+          --max-time 120 --retry 5 --retry-delay 30 --retry-all-errors
+          -X POST "$APP_URL/tasks/post-week"

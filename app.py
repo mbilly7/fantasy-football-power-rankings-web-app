@@ -2,11 +2,13 @@ import os
 import logging
 import sys
 from collections import defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+import click
 import requests
-from flask import Flask, render_template, request
+from flask import Flask, jsonify, render_template, request
 from dotenv import load_dotenv
 from power_rankings_generator import calculate_power_rankings, is_playoff_matchup
 from database import (
@@ -44,6 +46,14 @@ FIRST_SEASON_ENDPOINT_SEASON = 2018
 ESPN_FFL_API = "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl"
 # How often to re-check the current season with ESPN while it has no completed weeks yet.
 CURRENT_SEASON_REPROBE_INTERVAL = timedelta(hours=1)
+# Each week's rankings are posted once, on the Wednesday morning after the week ends (once waivers clear),
+# and then kept as saved. From Monday until then, the page keeps showing the previous posted week.
+POSTING_TIMEZONE = "America/New_York"
+POSTING_WEEKDAY = 2  # Wednesday (Monday is 0)
+POSTING_HOUR = 6
+# If FantasyPros has no rest-of-season ranks when a regular-season week is due, keep trying for this long
+# after the posting time, then post the week without them.
+ROS_RETRY_WINDOW = timedelta(hours=24)
 
 
 @dataclass(frozen=True)
@@ -62,10 +72,14 @@ class Selection:
 
 @dataclass(frozen=True)
 class Snapshot:
-    """A week of rankings: saved in the database, or only in uncached_rankings when it shouldn't be saved."""
+    """
+    The saved week of rankings to show. week is None when no week of the season has been posted yet.
+    pending_week is the season's latest completed week while it waits to be posted, with pending_note saying when.
+    """
     season: int
-    week: int
-    uncached_rankings: Optional[list] = None  # set when the rankings are missing data that may be available later
+    week: Optional[int]
+    pending_week: Optional[int] = None
+    pending_note: Optional[str] = None
 
 
 class RequestError(Exception):
@@ -84,6 +98,40 @@ def handle_request_error(error):
 
 def current_year():
     return datetime.now(timezone.utc).year
+
+
+def posting_timezone():
+    try:
+        return ZoneInfo(POSTING_TIMEZONE)
+    except ZoneInfoNotFoundError:
+        logger.warning("Time zone %s not found; using UTC-5 for posting times", POSTING_TIMEZONE)
+        return timezone(timedelta(hours=-5), "ET")
+
+
+def last_posting_time(now):
+    """The most recent posting time (Wednesday 6 AM ET) at or before now, in ET."""
+    local = now.astimezone(posting_timezone())
+    days_back = (local.weekday() - POSTING_WEEKDAY) % 7
+    posting_time = (local - timedelta(days=days_back)).replace(hour=POSTING_HOUR, minute=0, second=0, microsecond=0)
+    if posting_time > local:
+        posting_time -= timedelta(days=7)
+    return posting_time
+
+
+def is_before_posting_time(now):
+    """
+    True from Monday 00:00 ET until this week's posting time. A week that has just finished waits for
+    waivers to clear, so it isn't posted yet.
+    """
+    local = now.astimezone(posting_timezone())
+    return local.weekday() < POSTING_WEEKDAY or (local.weekday() == POSTING_WEEKDAY and local.hour < POSTING_HOUR)
+
+
+def format_posting_time(posting_time):
+    """e.g. "Wednesday, Dec 23 at 6 AM ET"."""
+    hour = posting_time.hour % 12 or 12
+    meridiem = "AM" if posting_time.hour < 12 else "PM"
+    return f"{posting_time:%A, %b} {posting_time.day} at {hour} {meridiem} ET"
 
 
 def format_last_updated(timestamp):
@@ -217,6 +265,14 @@ def is_season_in_progress(season_data):
     )
 
 
+def is_regular_season_in_progress(season_data):
+    """True while regular-season head-to-head matchups are still unplayed."""
+    return any(
+        "away" in matchup and not is_playoff_matchup(matchup) and matchup.get("winner") in (None, "UNDECIDED")
+        for matchup in season_data.get("schedule", [])
+    )
+
+
 def describe_completed_weeks(season_data):
     """
     Week picker options for every completed matchup period, oldest first.
@@ -342,16 +398,24 @@ def mark_season_backfilled(league_id, season, status):
     )
 
 
-def ensure_week_snapshot(league_id, season, requested_week=None, swid=None, espn_s2=None, fantasypros_key=None):
+def ensure_week_snapshot(
+    league_id, season, requested_week=None, swid=None, espn_s2=None, fantasypros_key=None, now=None
+):
     """
-    Make sure rankings for one week of a season are saved, computing them from ESPN data if needed.
+    Find the saved week of rankings to show for a season, calculating and saving it from ESPN data if needed.
+    Once a week is saved it is never recalculated.
+
+    The latest completed week of a season still being played is only posted from its posting time
+    (Wednesday 6 AM ET) on; until then the previous posted week is shown. See post_latest_week().
 
     Args:
         requested_week (int, optional): Week to load. Defaults to the latest completed week.
+        now (datetime, optional): The current time (for tests). Defaults to now.
 
     Returns:
-        Snapshot: The saved week, or None if the season/week has no completed data.
+        Snapshot: The week to show, or None if the season/week has no completed data.
     """
+    now = now or datetime.now(timezone.utc)
     # Fast path: if requesting a specific week that's already cached (along with the season's
     # week list for the picker), skip all ESPN calls.
     if requested_week is not None and get_season_weeks(league_id, season) is not None:
@@ -378,27 +442,80 @@ def ensure_week_snapshot(league_id, season, requested_week=None, swid=None, espn
     target_week = requested_week if requested_week is not None else latest_week
     if target_week not in completed_weeks:
         return None
-    snapshot = Snapshot(season=season, week=target_week)
 
     cached_rankings, _ = get_rankings(league_id, season, target_week)
     if cached_rankings:
         mark_season_backfilled(league_id, season, status="snapshot_cached")
-        return snapshot
+        return Snapshot(season=season, week=target_week)
 
-    # FantasyPros only offers current ROS data, so it only applies to the latest week of a season
-    # still being played. A finished season's final week is its "latest" week too, but today's
-    # ROS rankings say nothing about it.
-    use_ros = target_week == latest_week and is_season_in_progress(espn_data)
-    fpros_data = fetch_fantasypros_data(fantasypros_key) if use_ros else None
-    logger.info("Calculating rankings for season=%s week=%s", season, target_week)
-    weekly_rankings = calculate_power_rankings(espn_data, fpros_json=fpros_data, target_week=target_week)
-    if use_ros and fpros_data is None and (fantasypros_key or os.getenv("FANTASYPROS_KEY")):
-        # FantasyPros failed this time. Show these rankings without ROS, but don't cache them,
-        # so the next request tries FantasyPros again.
-        return replace(snapshot, uncached_rankings=weekly_rankings)
-    save_rankings(league_id, target_week, season, weekly_rankings)
+    if target_week == latest_week and is_season_in_progress(espn_data):
+        return post_latest_week(league_id, season, espn_data, week_options, fantasypros_key, now)
+
+    # A past week, or the end of a finished season. FantasyPros only has today's ROS ranks, which say
+    # nothing about these weeks, so they're saved without ROS.
+    save_week_rankings(league_id, season, espn_data, target_week)
+    return Snapshot(season=season, week=target_week)
+
+
+def save_week_rankings(league_id, season, espn_data, week, fpros_data=None):
+    logger.info("Calculating rankings for season=%s week=%s", season, week)
+    weekly_rankings = calculate_power_rankings(espn_data, fpros_json=fpros_data, target_week=week)
+    save_rankings(league_id, week, season, weekly_rankings)
     mark_season_backfilled(league_id, season, status="snapshot_computed")
-    return snapshot
+
+
+def post_latest_week(league_id, season, espn_data, week_options, fantasypros_key, now):
+    """
+    Post (calculate and save, once) the latest completed week of a season still being played, if it's due.
+
+    A week is due from the Wednesday 6 AM ET after it ends, when waivers have cleared. The scheduled
+    /tasks/post-week call posts it then; any page load after that time posts it too, in case that call didn't run.
+    Rest-of-season ranks from FantasyPros are used only while regular-season games are left to play, so the
+    last regular-season week and playoff rounds are posted without them.
+
+    Returns:
+        Snapshot: The posted week, or the previous posted week with a note while this one waits.
+    """
+    week = week_options[-1]["week"]
+    label = week_options[-1]["label"]
+    if is_before_posting_time(now):
+        posting_time = last_posting_time(now) + timedelta(days=7)
+        note = f"{label} rankings will be posted {format_posting_time(posting_time)}, after waivers clear."
+        logger.info("Season=%s week=%s is not due until %s", season, week, posting_time.isoformat())
+        return show_previous_posted_week(league_id, season, espn_data, week_options, week, note)
+
+    use_ros = is_regular_season_in_progress(espn_data)
+    fpros_data = fetch_fantasypros_data(fantasypros_key) if use_ros else None
+    if use_ros and fpros_data is None and (fantasypros_key or os.getenv("FANTASYPROS_KEY")):
+        give_up_at = last_posting_time(now) + ROS_RETRY_WINDOW
+        if now < give_up_at:
+            logger.warning(
+                "Not posting season=%s week=%s yet: no ROS ranks from FantasyPros. Trying again until %s",
+                season, week, give_up_at.isoformat(),
+            )
+            note = (
+                f"{label} rankings will be posted once FantasyPros has rest-of-season ranks, "
+                f"by {format_posting_time(give_up_at)} at the latest."
+            )
+            return show_previous_posted_week(league_id, season, espn_data, week_options, week, note)
+        logger.warning("Posting season=%s week=%s without ROS: FantasyPros still has no ranks", season, week)
+
+    save_week_rankings(league_id, season, espn_data, week, fpros_data=fpros_data)
+    logger.info("Posted rankings for season=%s week=%s (ROS %s)", season, week, "used" if fpros_data else "not used")
+    return Snapshot(season=season, week=week)
+
+
+def show_previous_posted_week(league_id, season, espn_data, week_options, pending_week, note):
+    """The week before pending_week, with a note on when pending_week will be posted."""
+    earlier_weeks = [option["week"] for option in week_options if option["week"] < pending_week]
+    if not earlier_weeks:
+        return Snapshot(season=season, week=None, pending_week=pending_week, pending_note=note)
+    previous_week = earlier_weeks[-1]
+    cached_rankings, _ = get_rankings(league_id, season, previous_week)
+    if not cached_rankings:
+        # Normally posted the Wednesday before. If it never was (e.g. a new database), save it now as a past week.
+        save_week_rankings(league_id, season, espn_data, previous_week)
+    return Snapshot(season=season, week=previous_week, pending_week=pending_week, pending_note=note)
 
 
 def load_config():
@@ -506,31 +623,44 @@ def get_week_options(league_id, season):
     ]
 
 
-@app.route("/")
-def index():
-    config = load_config()
-    selection = parse_selection(request.args)
+def load_snapshot(config, selection):
+    """
+    The week to show for a selection, posting the latest week first if it's due.
 
+    Returns:
+        tuple: (snapshot, known_seasons)
+    """
     discovered_seasons = discover_available_seasons(config.league_id, swid=config.swid, espn_s2=config.espn_s2)
     known_seasons = sorted(set(discovered_seasons + get_available_seasons(config.league_id)), reverse=True)
     logger.info("Known seasons: %s", known_seasons)
 
     candidate_seasons = build_candidate_seasons(selection.season, known_seasons)
-    snapshot = load_first_available_snapshot(config, candidate_seasons, selection.week)
+    return load_first_available_snapshot(config, candidate_seasons, selection.week), known_seasons
 
-    if snapshot.uncached_rankings:
-        ranked_teams, saved_updated_at = snapshot.uncached_rankings, None
+
+@app.route("/")
+def index():
+    config = load_config()
+    selection = parse_selection(request.args)
+    snapshot, known_seasons = load_snapshot(config, selection)
+
+    if snapshot.week is None:
+        ranked_teams, saved_updated_at = [], None
     else:
         ranked_teams, saved_updated_at = get_rankings(config.league_id, snapshot.season, snapshot.week)
-    if not ranked_teams:
-        logger.error("Rankings missing from DB after snapshot — season=%s week=%s", snapshot.season, snapshot.week)
-        raise RequestError("Unable to load rankings from cache after calculation", 500)
+        if not ranked_teams:
+            logger.error("Rankings missing from DB after snapshot — season=%s week=%s", snapshot.season, snapshot.week)
+            raise RequestError("Unable to load rankings from cache after calculation", 500)
 
     available_seasons = sorted(set(known_seasons + [snapshot.season]), reverse=True)
     saved_week_options = get_all_season_weeks(config.league_id)
     # Lets the page swap the week picker's options when a different season is chosen.
     season_week_options = {season: saved_week_options.get(season) for season in available_seasons}
-    week_options = get_week_options(config.league_id, snapshot.season)
+    # A week waiting to be posted stays out of the picker until it's posted.
+    week_options = [
+        option for option in get_week_options(config.league_id, snapshot.season)
+        if option["week"] != snapshot.pending_week
+    ]
     season_week_options[snapshot.season] = week_options
     week_labels = {option["week"]: option["label"] for option in week_options}
 
@@ -544,8 +674,39 @@ def index():
         season_week_options=season_week_options,
         selected_season=snapshot.season,
         selected_week=snapshot.week,
-        selected_week_label=week_labels.get(snapshot.week, f"Week {snapshot.week}"),
+        selected_week_label=week_labels.get(snapshot.week, f"Week {snapshot.week}") if snapshot.week else None,
+        pending_note=snapshot.pending_note,
     )
+
+
+def post_due_week():
+    """Post the default league's latest completed week if it's due. This is the same check a page load makes."""
+    snapshot, _ = load_snapshot(load_config(), Selection(season=None, week=None))
+    return {
+        "season": snapshot.season,
+        "posted_week": snapshot.week,
+        "waiting_week": snapshot.pending_week,
+        "note": snapshot.pending_note,
+    }
+
+
+@app.route("/tasks/post-week", methods=["POST"])
+def post_week():
+    """
+    Called by the scheduled GitHub Actions workflow on Wednesday mornings. It needs no secret: it only does what
+    a page load does, and posting happens once, at the posting time.
+    """
+    return jsonify(post_due_week())
+
+
+@app.cli.command("post-week")
+def post_week_command():
+    """Post the latest completed week if it's due (flask --app app post-week)."""
+    result = post_due_week()
+    click.echo(f"Season {result['season']}: latest posted week is {result['posted_week']}.")
+    if result["note"]:
+        click.echo(result["note"])
+
 
 if __name__ == "__main__":
     debug_mode = os.environ.get("FLASK_DEBUG", "").strip().lower() in {"1", "true", "yes", "on"}
