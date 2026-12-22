@@ -1,13 +1,14 @@
 # Posts the latest completed week's power rankings on Wednesday at 6 AM Eastern, after waivers clear.
 # GitHub schedules run in UTC, so this runs at both 10:00 UTC (6 AM during daylight time) and 11:00 UTC
 # (6 AM during standard time). The app only posts a week once it's 6 AM ET, so the extra run does nothing.
+# It only runs September through January, when fantasy games are played; in the offseason there's nothing to post.
 # If a run is missed, the first page visit after 6 AM posts the week instead.
 name: Post weekly rankings
 
 on:
   schedule:
-    - cron: "0 10 * * 3"
-    - cron: "0 11 * * 3"
+    - cron: "0 10 * 1,9-12 3"
+    - cron: "0 11 * 1,9-12 3"
   workflow_dispatch:
 
 permissions: {}
