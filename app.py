@@ -195,9 +195,25 @@ def fetch_fantasypros_data(api_key=None, timeout=10):
         dict: Parsed JSON response from FantasyPros on success.
         None: If no API key is available or the request fails (caller can handle retries/fallback).
     """
+    if not (api_key or os.getenv("FANTASYPROS_KEY")):
+        return None
+    data, problem = request_fantasypros_data(api_key, timeout)
+    if problem:
+        logger.warning("FantasyPros: %s; ROS strength unavailable", problem)
+    return data
+
+
+def request_fantasypros_data(api_key=None, timeout=10):
+    """
+    Ask FantasyPros for the league's rest-of-season ranks.
+
+    Returns:
+        tuple: (data, problem). data is the JSON on success, else None. problem is None on success, else a short
+        description of what went wrong that never contains the key, safe to log or print.
+    """
     api_key = api_key or os.getenv("FANTASYPROS_KEY")
     if not api_key:
-        return None
+        return None, "no FANTASYPROS_KEY set"
 
     url = "https://mpbnfl.fantasypros.com/api/getLeagueAnalysisJSON"
     params = {"key": api_key, "period": "ros"}
@@ -210,24 +226,56 @@ def fetch_fantasypros_data(api_key=None, timeout=10):
 
     logger.info("Fetching FantasyPros data")
     # The key is a query parameter, and requests puts the full URL in its error messages,
-    # so log only the status code or error type.
+    # so report only the status code or error type.
     try:
         resp = requests.get(url, params=params, headers=headers, timeout=timeout)
         resp.raise_for_status()
         data = resp.json()
     except requests.HTTPError as exc:
         status_code = exc.response.status_code if exc.response is not None else None
-        logger.warning("FantasyPros request failed with HTTP %s; ROS strength unavailable", status_code)
-        return None
+        return None, f"request failed with HTTP {status_code}"
     except (requests.RequestException, ValueError) as exc:
-        logger.warning("FantasyPros request failed (%s); ROS strength unavailable", type(exc).__name__)
-        return None
+        return None, f"request failed ({type(exc).__name__})"
     if not isinstance(data, dict) or not data.get("standings"):
-        # e.g. {"error": "no league with this key", "key": ...} with HTTP 200. Don't log it: it echoes the key.
-        logger.warning("FantasyPros response had no standings; ROS strength unavailable")
-        return None
+        # e.g. {"error": "no league with this key", "key": ...} with HTTP 200. The body can echo the key,
+        # so describe it without the key.
+        return None, describe_response_without_standings(data, api_key)
     logger.info("Fetched FantasyPros data")
-    return data
+    return data, None
+
+
+FANTASYPROS_MESSAGE_FIELDS = ("error", "message", "msg", "status")
+FANTASYPROS_MESSAGE_LIMIT = 200
+
+
+def describe_response_without_standings(data, api_key):
+    """
+    Say why a FantasyPros response has no standings, in a line that never contains the key: its error message
+    if it has one, and its field names (never their values) otherwise.
+    """
+    if not isinstance(data, dict):
+        return f"response had no standings (body was a {type(data).__name__}, not an object)"
+
+    def without_key(text):
+        text = str(text).replace(api_key, "<key>")
+        if len(text) > FANTASYPROS_MESSAGE_LIMIT:
+            text = text[:FANTASYPROS_MESSAGE_LIMIT] + "..."
+        return text
+
+    parts = []
+    for field in FANTASYPROS_MESSAGE_FIELDS:
+        value = data.get(field)
+        if isinstance(value, (str, int, float)) and str(value).strip():
+            parts.append(f'{field}="{without_key(value)}"')
+    if "standings" in data:
+        standings = data["standings"]
+        size = f" with {len(standings)} entries" if isinstance(standings, (list, dict)) else ""
+        parts.append(f"standings is {type(standings).__name__}{size}")
+    else:
+        parts.append("no standings field")
+    fields = ", ".join(sorted(without_key(name) for name in data)) or "none"
+    parts.append(f"fields: {fields}")
+    return "response had no standings (" + "; ".join(parts) + ")"
 
 
 def fetch_season_or_record_failure(league_id, season, swid, espn_s2, http_status_prefix, error_status):
@@ -754,6 +802,21 @@ def post_week_command():
     click.echo(f"Season {result['season']}: latest posted week is {result['posted_week']}.")
     if result["note"]:
         click.echo(result["note"])
+
+
+@app.cli.command("check-fantasypros")
+def check_fantasypros_command():
+    """Ask FantasyPros for ROS ranks once and say what came back (flask --app app check-fantasypros)."""
+    data, problem = request_fantasypros_data()
+    if problem:
+        click.echo(f"No ROS ranks from FantasyPros: {problem}.")
+        if os.getenv("FANTASYPROS_KEY"):
+            click.echo(
+                "If the message points at the key or the league, open your league in FantasyPros My Playbook, "
+                "refresh or re-sync it, and copy its current key into FANTASYPROS_KEY (locally and on Render)."
+            )
+        raise SystemExit(1)
+    click.echo(f"FantasyPros has ROS ranks for {len(data['standings'])} teams.")
 
 
 if __name__ == "__main__":

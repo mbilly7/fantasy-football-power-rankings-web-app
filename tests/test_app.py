@@ -290,3 +290,59 @@ def test_fetch_fantasypros_data_failure_returns_none_without_logging_key(mock_ge
 
     assert "HTTP 403" in caplog.text
     assert "SECRET-KEY" not in caplog.text
+
+
+def _json_response(body):
+    response = MagicMock()
+    response.raise_for_status.return_value = None
+    response.json.return_value = body
+    return response
+
+
+@patch('app.requests.get')
+def test_fetch_fantasypros_data_logs_why_there_were_no_standings_without_the_key(mock_get, caplog):
+    mock_get.return_value = _json_response({"error": "no league with this key SECRET-KEY", "key": "SECRET-KEY"})
+    assert fetch_fantasypros_data("SECRET-KEY") is None
+
+    assert 'error="no league with this key <key>"' in caplog.text
+    assert "fields: error, key" in caplog.text
+    assert "SECRET-KEY" not in caplog.text
+
+
+@patch('app.requests.get')
+def test_fetch_fantasypros_data_logs_empty_standings(mock_get, caplog):
+    mock_get.return_value = _json_response({"standings": [], "period": "ros"})
+    assert fetch_fantasypros_data("SECRET-KEY") is None
+
+    assert "standings is list with 0 entries" in caplog.text
+    assert "fields: period, standings" in caplog.text
+
+
+@patch('app.requests.get')
+def test_fetch_fantasypros_data_without_a_key_logs_nothing(mock_get, caplog):
+    assert fetch_fantasypros_data() is None
+    assert "FantasyPros" not in caplog.text
+    mock_get.assert_not_called()
+
+
+@patch('app.requests.get')
+def test_check_fantasypros_command_reports_the_problem(mock_get, monkeypatch):
+    monkeypatch.setenv("FANTASYPROS_KEY", "SECRET-KEY")
+    mock_get.return_value = _json_response({"error": "no league with this key", "key": "SECRET-KEY"})
+
+    result = flask_app.test_cli_runner().invoke(args=["check-fantasypros"])
+
+    assert result.exit_code == 1
+    assert 'error="no league with this key"' in result.output
+    assert "SECRET-KEY" not in result.output
+
+
+@patch('app.requests.get')
+def test_check_fantasypros_command_reports_ranks(mock_get, monkeypatch):
+    monkeypatch.setenv("FANTASYPROS_KEY", "SECRET-KEY")
+    mock_get.return_value = _json_response({"standings": [{"teamId": 1, "rank": 1}, {"teamId": 2, "rank": 2}]})
+
+    result = flask_app.test_cli_runner().invoke(args=["check-fantasypros"])
+
+    assert result.exit_code == 0
+    assert "ROS ranks for 2 teams" in result.output
