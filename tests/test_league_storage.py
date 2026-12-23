@@ -18,6 +18,7 @@ from database import (
     get_rankings,
     get_season_sync_status_map,
     get_season_weeks,
+    save_playoff_odds,
     save_rankings,
     save_season_weeks,
     upsert_season_sync_status,
@@ -82,6 +83,7 @@ def test_snapshot_does_not_use_another_leagues_cached_week(mock_fetch_espn):
 
     save_season_weeks(OTHER_LEAGUE, 2025, [{"week": 1, "label": "Week 1"}])
     save_rankings(OTHER_LEAGUE, week=1, season=2025, rankings=[{"team_name": "Theirs"}])
+    save_playoff_odds(OTHER_LEAGUE, 2025, 1, None)  # their week's title odds are worked out (it has none)
 
     # My league has nothing cached, so it has to go to ESPN (which fails here) instead of showing their week.
     assert ensure_week_snapshot(MY_LEAGUE, 2025, requested_week=1) is None

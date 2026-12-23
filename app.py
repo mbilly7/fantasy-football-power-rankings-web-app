@@ -11,6 +11,7 @@ import requests
 from flask import Flask, jsonify, render_template, request
 from dotenv import load_dotenv
 from power_rankings_generator import calculate_power_rankings, is_playoff_matchup
+from playoff_odds import calculate_title_odds
 from database import (
     init_db,
     get_default_league_id,
@@ -24,6 +25,8 @@ from database import (
     get_season_sync_status_map,
     upsert_season_sync_status,
     save_rankings,
+    get_playoff_odds,
+    save_playoff_odds,
 )
 
 logging.basicConfig(
@@ -155,7 +158,8 @@ def fetch_espn_league_data(league_id, league_season, swid=None, espn_s2=None, ti
     Returns:
         dict: Parsed JSON response.
     """
-    params = {"view": ["mMatchup", "mTeam", "mMatchupScore"]}
+    # mSettings has the playoff team count and round length, which title odds need.
+    params = {"view": ["mMatchup", "mTeam", "mMatchupScore", "mSettings"]}
     is_history_season = int(league_season) < FIRST_SEASON_ENDPOINT_SEASON
     if is_history_season:
         url = f"{ESPN_FFL_API}/leagueHistory/{league_id}"
@@ -417,19 +421,24 @@ def ensure_week_snapshot(
     """
     now = now or datetime.now(timezone.utc)
     # Fast path: if requesting a specific week that's already cached (along with the season's
-    # week list for the picker), skip all ESPN calls.
-    if requested_week is not None and get_season_weeks(league_id, season) is not None:
+    # week list for the picker, and the week's title odds if it can have any), skip all ESPN calls.
+    saved_week_options = get_season_weeks(league_id, season)
+    cached_week = None
+    if requested_week is not None and saved_week_options is not None:
         cached_rankings, _ = get_rankings(league_id, season, requested_week)
         if cached_rankings:
-            logger.info("Cache hit for season=%s week=%s — skipping ESPN fetch", season, requested_week)
-            return Snapshot(season=season, week=requested_week)
+            if not needs_title_odds(league_id, season, requested_week, saved_week_options):
+                logger.info("Cache hit for season=%s week=%s — skipping ESPN fetch", season, requested_week)
+                return Snapshot(season=season, week=requested_week)
+            cached_week = Snapshot(season=season, week=requested_week)
 
     espn_data = fetch_season_or_record_failure(
         league_id, season, swid, espn_s2,
         http_status_prefix="snapshot_http_", error_status="snapshot_fetch_error",
     )
     if espn_data is None:
-        return None
+        # Title odds can wait for a later visit; the saved rankings can still be shown.
+        return cached_week
 
     week_options = describe_completed_weeks(espn_data)
     if not week_options:
@@ -451,6 +460,7 @@ def ensure_week_snapshot(
 
     cached_rankings, _ = get_rankings(league_id, season, target_week)
     if cached_rankings:
+        ensure_title_odds(league_id, season, espn_data, target_week)
         mark_season_backfilled(league_id, season, status="snapshot_cached")
         return Snapshot(season=season, week=target_week)
 
@@ -467,7 +477,32 @@ def save_week_rankings(league_id, season, espn_data, week, fpros_data=None):
     logger.info("Calculating rankings for season=%s week=%s", season, week)
     weekly_rankings = calculate_power_rankings(espn_data, fpros_json=fpros_data, target_week=week)
     save_rankings(league_id, week, season, weekly_rankings)
+    save_playoff_odds(league_id, season, week, calculate_title_odds(espn_data, week))
     mark_season_backfilled(league_id, season, status="snapshot_computed")
+
+
+def could_have_title_odds(week_options, week):
+    """
+    Title odds start with the last regular-season week. A week before the last regular-season week in the
+    saved week list can't have any. Later weeks might, if the week list doesn't reach the playoffs yet.
+    """
+    regular_weeks = [option["week"] for option in week_options if not option["label"].startswith("Playoffs")]
+    return not regular_weeks or week >= max(regular_weeks)
+
+
+def needs_title_odds(league_id, season, week, week_options):
+    """True if a saved week could have title odds that haven't been worked out yet (e.g. saved before odds existed)."""
+    return could_have_title_odds(week_options, week) and not get_playoff_odds(league_id, season, week)[0]
+
+
+def ensure_title_odds(league_id, season, espn_data, week):
+    """
+    Work out and save title odds for a week whose rankings were saved without them. Only the odds are
+    calculated: the saved rankings stay exactly as they were posted. Games after the week don't count, so the
+    odds are what they were when the week was posted.
+    """
+    if not get_playoff_odds(league_id, season, week)[0]:
+        save_playoff_odds(league_id, season, week, calculate_title_odds(espn_data, week))
 
 
 def post_latest_week(league_id, season, espn_data, week_options, fantasypros_key, now):
@@ -522,6 +557,8 @@ def show_previous_posted_week(league_id, season, espn_data, week_options, pendin
     if not cached_rankings:
         # Normally posted the Wednesday before. If it never was (e.g. a new database), save it now as a past week.
         save_week_rankings(league_id, season, espn_data, previous_week)
+    else:
+        ensure_title_odds(league_id, season, espn_data, previous_week)
     return Snapshot(season=season, week=previous_week, pending_week=pending_week, pending_note=note)
 
 
@@ -651,9 +688,11 @@ def index():
     selection = parse_selection(request.args)
     snapshot, known_seasons = load_snapshot(config, selection)
 
+    title_odds = None
     if snapshot.week is None:
         ranked_teams, saved_updated_at = [], None
     else:
+        _, title_odds = get_playoff_odds(config.league_id, snapshot.season, snapshot.week)
         ranked_teams, saved_updated_at = get_rankings(config.league_id, snapshot.season, snapshot.week)
         if not ranked_teams:
             logger.error("Rankings missing from DB after snapshot — season=%s week=%s", snapshot.season, snapshot.week)
@@ -683,6 +722,7 @@ def index():
         selected_week=snapshot.week,
         selected_week_label=week_labels.get(snapshot.week, f"Week {snapshot.week}") if snapshot.week else None,
         pending_note=snapshot.pending_note,
+        title_odds=title_odds,
     )
 
 
