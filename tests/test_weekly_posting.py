@@ -299,7 +299,7 @@ def test_post_week_command(monkeypatch, espn, fpros):
 
 def saved_playoff_pct(week):
     rankings, _ = get_rankings(LEAGUE, SEASON, week)
-    return None if rankings is None else sorted(team.get("playoff_pct") for team in rankings)
+    return None if rankings is None else sorted((team.get("playoff_pct") for team in rankings), key=str)
 
 
 def league_with_espn_odds(completed, regular_season_weeks, total_weeks):
@@ -316,7 +316,10 @@ def test_week_posted_now_saves_espn_playoff_odds(espn, fpros):
     assert snapshot_at(WEDNESDAY_6AM).week == 12
 
     assert saved_playoff_pct(12) == [25.0, 75.0]
-    assert saved_playoff_pct(11) == [None, None]  # a past week saved now: ESPN's odds are today's, not week 11's
+
+    # A past week saved now doesn't get them: ESPN's odds are today's, not week 11's.
+    assert snapshot_at(FRIDAY_NOON, week=11).week == 11
+    assert saved_playoff_pct(11) == [None, None]
 
 
 def test_playoff_round_is_posted_without_espn_playoff_odds(espn, fpros):
