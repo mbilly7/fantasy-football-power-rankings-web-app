@@ -295,3 +295,33 @@ def test_post_week_command(monkeypatch, espn, fpros):
 
     assert result.exit_code == 0, result.output
     assert "Season 2026: latest posted week is 14." in result.output
+
+
+def saved_playoff_pct(week):
+    rankings, _ = get_rankings(LEAGUE, SEASON, week)
+    return None if rankings is None else sorted(team.get("playoff_pct") for team in rankings)
+
+
+def league_with_espn_odds(completed, regular_season_weeks, total_weeks):
+    data = league(completed, regular_season_weeks, total_weeks)
+    data["teams"] = [
+        {**team, "currentSimulationResults": {"playoffPct": pct}} for team, pct in zip(TEAMS, (0.25, 0.75))
+    ]
+    return data
+
+
+def test_week_posted_now_saves_espn_playoff_odds(espn, fpros):
+    espn.return_value = league_with_espn_odds(completed=12, regular_season_weeks=14, total_weeks=17)
+
+    assert snapshot_at(WEDNESDAY_6AM).week == 12
+
+    assert saved_playoff_pct(12) == [25.0, 75.0]
+    assert saved_playoff_pct(11) == [None, None]  # a past week saved now: ESPN's odds are today's, not week 11's
+
+
+def test_playoff_round_is_posted_without_espn_playoff_odds(espn, fpros):
+    espn.return_value = league_with_espn_odds(completed=15, regular_season_weeks=14, total_weeks=17)
+
+    assert snapshot_at(FRIDAY_NOON).week == 15
+
+    assert saved_playoff_pct(15) == [None, None]

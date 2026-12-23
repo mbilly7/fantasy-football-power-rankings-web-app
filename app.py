@@ -159,7 +159,8 @@ def fetch_espn_league_data(league_id, league_season, swid=None, espn_s2=None, ti
         dict: Parsed JSON response.
     """
     # mSettings has the playoff team count and round length, which title odds need.
-    params = {"view": ["mMatchup", "mTeam", "mMatchupScore", "mSettings"]}
+    # mStandings has ESPN's own playoff odds (teams[].currentSimulationResults), shown in the table.
+    params = {"view": ["mMatchup", "mTeam", "mMatchupScore", "mSettings", "mStandings"]}
     is_history_season = int(league_season) < FIRST_SEASON_ENDPOINT_SEASON
     if is_history_season:
         url = f"{ESPN_FFL_API}/leagueHistory/{league_id}"
@@ -473,9 +474,11 @@ def ensure_week_snapshot(
     return Snapshot(season=season, week=target_week)
 
 
-def save_week_rankings(league_id, season, espn_data, week, fpros_data=None):
+def save_week_rankings(league_id, season, espn_data, week, fpros_data=None, include_playoff_odds=False):
     logger.info("Calculating rankings for season=%s week=%s", season, week)
-    weekly_rankings = calculate_power_rankings(espn_data, fpros_json=fpros_data, target_week=week)
+    weekly_rankings = calculate_power_rankings(
+        espn_data, fpros_json=fpros_data, target_week=week, include_playoff_odds=include_playoff_odds
+    )
     save_rankings(league_id, week, season, weekly_rankings)
     save_playoff_odds(league_id, season, week, calculate_title_odds(espn_data, week))
     mark_season_backfilled(league_id, season, status="snapshot_computed")
@@ -542,7 +545,12 @@ def post_latest_week(league_id, season, espn_data, week_options, fantasypros_key
             return show_previous_posted_week(league_id, season, espn_data, week_options, week, note)
         logger.warning("Posting season=%s week=%s without ROS: FantasyPros still has no ranks", season, week)
 
-    save_week_rankings(league_id, season, espn_data, week, fpros_data=fpros_data)
+    # ESPN's playoff odds are today's odds, so like ROS they're only saved with the week posted now.
+    # Playoff rounds don't get them: seeds are set by then.
+    include_playoff_odds = not label.startswith("Playoffs")
+    save_week_rankings(
+        league_id, season, espn_data, week, fpros_data=fpros_data, include_playoff_odds=include_playoff_odds
+    )
     save_season_weeks(league_id, season, week_options)
     logger.info("Posted rankings for season=%s week=%s (ROS %s)", season, week, "used" if fpros_data else "not used")
     return Snapshot(season=season, week=week)

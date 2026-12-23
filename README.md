@@ -12,6 +12,7 @@ A web application that generates and displays fantasy football power rankings ba
 - **Table Display**: Presents rankings in a clean, sortable table with columns for team name, record, overall wins, consistency, PPG, ROS strength, and PR score.
 - **Historical Picker**: Season/week selectors cover historical seasons and regular-season weeks; week snapshots are calculated on demand and then served from cache.
 - **Weekly Posting**: Each week's rankings are posted once, on the Wednesday at 6 AM ET after the week ends (after waivers clear), then saved and never recalculated. See [Weekly posting](#weekly-posting).
+- **ESPN Playoff %**: A Playoff % column shows ESPN's own playoff odds, the ones on ESPN's league standings page. It's for reference only and never counts toward the PR score. See below under weekly posting.
 - **Title Odds**: From the last regular-season week on, a table above the rankings shows each team still alive in the playoffs and its chance to reach the final and win the title. See [Title odds](#title-odds).
 
 ## Screenshots
@@ -68,6 +69,7 @@ The latest completed week of a season in progress is calculated and saved once, 
 
 - **When it's posted:** the GitHub Actions workflow in `.github/workflows/post-weekly-rankings.yml` calls `POST /tasks/post-week` every Wednesday morning from September through January (it doesn't run in the offseason). If that call doesn't run, the first page visit after 6 AM ET posts the week instead. To post by hand, run the workflow from the Actions tab, or locally run `flask --app app post-week`.
 - **ROS strength:** FantasyPros only has today's rest-of-season ranks, so they're used for the week being posted now, playoff rounds included, and never for past weeks. If FantasyPros has no ranks when a regular-season week is due, the app keeps trying on later requests and posts the week without ROS from Thursday 6 AM ET. From the last regular-season week on, the week is posted on time without ROS instead of waiting.
+- **ESPN Playoff %:** ESPN sends its playoff odds (`teams[].currentSimulationResults.playoffPct`, from the `mStandings` view) as today's odds only, so like ROS they're saved with the regular-season week being posted now and never with past weeks or playoff rounds. Weeks without them hide the column. They're added after the PR score is worked out, so they can't change the rankings.
 - **Changing the time:** `POSTING_WEEKDAY`, `POSTING_HOUR` and `POSTING_TIMEZONE` in `app.py`, plus the workflow's schedule (in UTC).
 
 ## Title odds

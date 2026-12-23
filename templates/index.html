@@ -100,6 +100,10 @@
             ("ros_strength", "ROS Strength", "number"),
             ("pr_score", "PR Score", "number"),
         ] %}
+        {# ESPN's playoff odds are only saved with regular-season weeks posted since they were added. #}
+        {% if teams | selectattr("playoff_pct", "defined") | list %}
+            {% set columns = columns[:-1] + [("playoff_pct", "Playoff %", "number")] + columns[-1:] %}
+        {% endif %}
         <thead class="thead-dark">
             <tr>
                 {% for key, label, sort_type in columns %}
@@ -119,7 +123,11 @@
             {% for team in teams %}
             <tr>
                 {% for key, label, sort_type in columns %}
+                {% if key == "playoff_pct" %}
+                <td>{{ "%.1f%%" | format(team[key]) if team[key] is defined else "–" }}</td>
+                {% else %}
                 <td>{{ team[key] }}</td>
+                {% endif %}
                 {% endfor %}
             </tr>
             {% endfor %}
@@ -150,6 +158,9 @@
             </li>
             <li class="list-group-item">
                 <strong>ROS Strength:</strong> Rest-of-Season roster strength ranking from FantasyPros (lower rank is better). Historical weeks may show N/A when point-in-time ROS data is unavailable.
+            </li>
+            <li class="list-group-item">
+                <strong>Playoff %:</strong> ESPN's own chance that the team makes the playoffs, the same odds ESPN shows on the league standings page. It's saved with each regular-season week when that week is posted, so older weeks don't have it. It's shown for reference only and doesn't count toward the PR Score.
             </li>
             <li class="list-group-item">
                 <strong>Title odds:</strong> Shown from the last regular-season week on, for teams still alive in the playoffs. Each team's chance to reach the final and win the title, playing out the rest of the bracket with how every team has scored this season (its average and how much its weekly score varies). Games already played count as played, and each Wednesday's posted week keeps the odds it had then.
@@ -234,7 +245,7 @@
         function parseValue(text, type) {
             if (type === "record") return parseRecord(text);
             if (type === "number") {
-                const numeric = Number(text.replace(/,/g, ""));
+                const numeric = Number(text.replace(/[,%]/g, ""));
                 return Number.isNaN(numeric) ? Number.NEGATIVE_INFINITY : numeric;
             }
             return text.toLowerCase();

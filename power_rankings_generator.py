@@ -335,6 +335,26 @@ def resolve_ros(teams, fpros_json=None, ros_strength=None):
     return {team["id"]: "N/A" for team in teams}, {team["id"]: 1 for team in teams}
 
 
+def parse_espn_playoff_odds(teams):
+    """
+    ESPN's own playoff odds (the ones on the league standings page), as a percent per team ID.
+
+    ESPN works these out with its own season simulation and sends them, with the mStandings view, as
+    teams[].currentSimulationResults.playoffPct. They're today's odds only. Returns an empty dict if ESPN
+    sent none. The scale is checked rather than assumed: the odds of all teams add up to the number of
+    playoff spots, so if no team is above 1 ESPN sent fractions (0.87), and otherwise percents (87).
+    """
+    raw = {}
+    for team in teams:
+        pct = (team.get("currentSimulationResults") or {}).get("playoffPct")
+        if isinstance(pct, (int, float)) and not isinstance(pct, bool):
+            raw[team["id"]] = float(pct)
+    if not raw:
+        return {}
+    scale = 100.0 if max(raw.values()) <= 1 else 1.0
+    return {tid: round(min(max(pct * scale, 0.0), 100.0), 1) for tid, pct in raw.items()}
+
+
 def build_weights(current_week, weights_override=None):
     """Category weights for the given week, with the record weight scaled up as the season progresses."""
     weights = BASE_WEIGHTS.copy()
@@ -345,7 +365,7 @@ def build_weights(current_week, weights_override=None):
 
 
 def calculate_power_rankings(
-    data, ros_strength=None, fpros_json=None, weights_override=None, target_week=None
+    data, ros_strength=None, fpros_json=None, weights_override=None, target_week=None, include_playoff_odds=False
 ):
     """
     Calculate power rankings for all teams.
@@ -365,6 +385,9 @@ def calculate_power_rankings(
                                      for ROS strength when provided.
         weights_override (dict, optional): Category weights that replace the defaults.
         target_week (int, optional): Only use matchups up to and including this week.
+        include_playoff_odds (bool, optional): Add ESPN's playoff odds to each team as "playoff_pct". They're
+            today's odds, so only the week being posted now should ask for them. They're shown in the table
+            but never count toward the PR score.
 
     If neither ROS source is provided, ROS shows "N/A" and does not affect scoring.
 
@@ -406,6 +429,12 @@ def calculate_power_rankings(
 
     power_scores = build_power_scores(team_info, stats, weights, current_week)
     ranked_teams = rank_teams_by_score(power_scores)
+    if include_playoff_odds:
+        # Added after scoring and ranking, so ESPN's playoff odds can't affect the PR score.
+        playoff_odds = parse_espn_playoff_odds(teams)
+        for entry in ranked_teams:
+            if entry["team_id"] in playoff_odds:
+                entry["playoff_pct"] = playoff_odds[entry["team_id"]]
     logger.info("Finished calculating power rankings for %s team(s)", len(ranked_teams))
 
     return ranked_teams
