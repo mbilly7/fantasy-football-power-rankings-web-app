@@ -12,6 +12,7 @@ A web application that generates and displays fantasy football power rankings ba
 - **Table Display**: Presents rankings in a clean, sortable table with columns for team name, record, overall wins, consistency, PPG, ROS strength, and PR score.
 - **Historical Picker**: Season/week selectors cover historical seasons and regular-season weeks; week snapshots are calculated on demand and then served from cache.
 - **Weekly Posting**: Each week's rankings are posted once, on the Wednesday at 6 AM ET after the week ends (after waivers clear), then saved and never recalculated. See [Weekly posting](#weekly-posting).
+- **Title Odds**: From the last regular-season week on, a table above the rankings shows each team still alive in the playoffs and its chance to reach the final and win the title. See [Title odds](#title-odds).
 
 ## Screenshots
 ![Fantasy Football Power Rankings](screenshots/app-screenshot.png)
@@ -68,6 +69,14 @@ The latest completed week of a season in progress is calculated and saved once, 
 - **When it's posted:** the GitHub Actions workflow in `.github/workflows/post-weekly-rankings.yml` calls `POST /tasks/post-week` every Wednesday morning from September through January (it doesn't run in the offseason). If that call doesn't run, the first page visit after 6 AM ET posts the week instead. To post by hand, run the workflow from the Actions tab, or locally run `flask --app app post-week`.
 - **ROS strength:** FantasyPros only has today's rest-of-season ranks, so they're used for the week being posted now, playoff rounds included, and never for past weeks. If FantasyPros has no ranks when a regular-season week is due, the app keeps trying on later requests and posts the week without ROS from Thursday 6 AM ET. From the last regular-season week on, the week is posted on time without ROS instead of waiting.
 - **Changing the time:** `POSTING_WEEKDAY`, `POSTING_HOUR` and `POSTING_TIMEZONE` in `app.py`, plus the workflow's schedule (in UTC).
+
+## Title odds
+Title odds are worked out for the last regular-season week and every playoff round, and saved with that week's rankings when it's posted, so each Wednesday keeps the odds it had then.
+
+- **Bracket:** rebuilt from ESPN's playoff seeds and playoff team count, as ESPN's fixed bracket (no reseeding; top seeds get byes when the team count isn't a power of two). If the winners-bracket games on ESPN's schedule don't fit that bracket, no odds are shown for the week.
+- **Games already played** count as played. Each game still to play is decided by both teams' scoring through the week shown: a team's score is treated as normally distributed with its weekly average and standard deviation, over every week of the round.
+- **Exact, not random:** the odds come from working out every way the rest of the bracket can go, so they're the same every time.
+- **Weeks posted before title odds existed** get their odds the first time they're viewed. Only the odds are worked out; the posted rankings don't change. The model lives in `playoff_odds.py`, and bumping `PLAYOFF_ODDS_VERSION` in `database.py` recalculates saved odds.
 
 ## Testing
 Run the unit tests to validate the core functionality:
