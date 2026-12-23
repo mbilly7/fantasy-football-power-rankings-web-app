@@ -511,8 +511,9 @@ def post_latest_week(league_id, season, espn_data, week_options, fantasypros_key
 
     A week is due from the Wednesday 6 AM ET after it ends, when waivers have cleared. The scheduled
     /tasks/post-week call posts it then; any page load after that time posts it too, in case that call didn't run.
-    Rest-of-season ranks from FantasyPros are used only while regular-season games are left to play, so the
-    last regular-season week and playoff rounds are posted without them.
+    Rest-of-season ranks from FantasyPros are today's ranks, so they're used for this week, the one being posted
+    now, playoff rounds included. During the regular season the week waits up to a day for them. From the last
+    regular-season week on it doesn't wait: the week is posted without them if FantasyPros has none.
 
     Returns:
         Snapshot: The posted week, or the previous posted week with a note while this one waits.
@@ -525,9 +526,9 @@ def post_latest_week(league_id, season, espn_data, week_options, fantasypros_key
         logger.info("Season=%s week=%s is not due until %s", season, week, posting_time.isoformat())
         return show_previous_posted_week(league_id, season, espn_data, week_options, week, note)
 
-    use_ros = is_regular_season_in_progress(espn_data)
-    fpros_data = fetch_fantasypros_data(fantasypros_key) if use_ros else None
-    if use_ros and fpros_data is None and (fantasypros_key or os.getenv("FANTASYPROS_KEY")):
+    fpros_data = fetch_fantasypros_data(fantasypros_key)
+    wait_for_ros = is_regular_season_in_progress(espn_data)
+    if wait_for_ros and fpros_data is None and (fantasypros_key or os.getenv("FANTASYPROS_KEY")):
         give_up_at = last_posting_time(now) + ROS_RETRY_WINDOW
         if now < give_up_at:
             logger.warning(
