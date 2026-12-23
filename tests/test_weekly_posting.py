@@ -120,15 +120,15 @@ def test_week_is_posted_at_wednesday_6am_with_ros_and_never_recalculated(espn, f
     fpros.assert_not_called()
 
 
-def test_last_regular_season_week_is_posted_without_asking_fantasypros(espn, fpros):
+def test_last_regular_season_week_is_posted_with_ros(espn, fpros):
     # Week 14 ended the regular season and the playoffs are being played.
     espn.return_value = league(completed=14, regular_season_weeks=14, total_weeks=17)
 
     snapshot = snapshot_at(FRIDAY_NOON)
 
     assert snapshot.week == 14
-    assert saved_ros(14) == ["N/A", "N/A"]
-    fpros.assert_not_called()
+    assert saved_ros(14) == [1, 2]
+    fpros.assert_called_once()
 
 
 def test_playoff_rounds_are_posted_on_wednesday_too(espn, fpros):
@@ -139,8 +139,17 @@ def test_playoff_rounds_are_posted_on_wednesday_too(espn, fpros):
     assert waiting.pending_note.startswith("Playoffs Round 1 (Week 15) rankings will be posted Wednesday")
 
     assert snapshot_at(WEDNESDAY_6AM).week == 15
+    assert saved_ros(15) == [1, 2]  # FantasyPros' ranks are today's, so they fit the round being posted now
+    fpros.assert_called_once()
+
+
+def test_playoff_rounds_dont_wait_for_fantasypros(espn, fpros):
+    espn.return_value = league(completed=15, regular_season_weeks=14, total_weeks=17)
+    fpros.return_value = None
+
+    posted = snapshot_at(WEDNESDAY_6AM)
+    assert (posted.week, posted.pending_week) == (15, None)
     assert saved_ros(15) == ["N/A", "N/A"]
-    fpros.assert_not_called()
 
 
 def test_final_week_of_a_finished_season_is_saved_as_before(espn, fpros):
