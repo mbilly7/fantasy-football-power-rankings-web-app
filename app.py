@@ -435,10 +435,16 @@ def ensure_week_snapshot(
     if not week_options:
         upsert_season_sync_status(league_id, season, discovered=False, status="snapshot_no_completed_weeks")
         return None
-    save_season_weeks(league_id, season, week_options)
 
     completed_weeks = [option["week"] for option in week_options]
     latest_week = completed_weeks[-1]
+    # The saved week picker leaves out the latest week of a season in progress until that week is posted,
+    # since pages for other weeks build the picker from it without asking ESPN.
+    latest_posted = get_rankings(league_id, season, latest_week)[0] is not None
+    if is_season_in_progress(espn_data) and not latest_posted:
+        save_season_weeks(league_id, season, week_options[:-1])
+    else:
+        save_season_weeks(league_id, season, week_options)
     target_week = requested_week if requested_week is not None else latest_week
     if target_week not in completed_weeks:
         return None
@@ -501,6 +507,7 @@ def post_latest_week(league_id, season, espn_data, week_options, fantasypros_key
         logger.warning("Posting season=%s week=%s without ROS: FantasyPros still has no ranks", season, week)
 
     save_week_rankings(league_id, season, espn_data, week, fpros_data=fpros_data)
+    save_season_weeks(league_id, season, week_options)
     logger.info("Posted rankings for season=%s week=%s (ROS %s)", season, week, "used" if fpros_data else "not used")
     return Snapshot(season=season, week=week)
 

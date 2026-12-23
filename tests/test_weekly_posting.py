@@ -226,6 +226,27 @@ def test_page_shows_note_and_hides_waiting_week_from_picker(client, espn, fpros)
     assert '<option value="11" selected' in html
 
 
+def test_waiting_week_stays_out_of_picker_on_other_weeks_pages(client, espn, fpros):
+    espn.return_value = league(completed=12, regular_season_weeks=14, total_weeks=17)
+    with at(TUESDAY_10AM):
+        client.get("/")
+        first_visit = client.get("/?season=2026&week=7").get_data(as_text=True)  # calculates and saves week 7
+        espn.reset_mock()
+        second_visit = client.get("/?season=2026&week=7").get_data(as_text=True)  # from the database
+    espn.assert_not_called()
+
+    for html in (first_visit, second_visit):
+        assert "Showing season 2026, Week 7." in html
+        assert '<option value="11"' in html
+        assert '<option value="12"' not in html
+        assert '"week": 12' not in html  # nor in the options the season picker swaps in
+
+    with at(WEDNESDAY_6AM):
+        client.get("/")
+        html = client.get("/?season=2026&week=7").get_data(as_text=True)
+    assert '<option value="12"' in html
+
+
 def test_page_before_any_week_is_posted(client, espn, fpros):
     espn.return_value = league(completed=1, regular_season_weeks=14, total_weeks=17)
     frozen = at(TUESDAY_10AM)
