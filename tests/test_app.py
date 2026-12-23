@@ -290,3 +290,33 @@ def test_fetch_fantasypros_data_failure_returns_none_without_logging_key(mock_ge
 
     assert "HTTP 403" in caplog.text
     assert "SECRET-KEY" not in caplog.text
+
+
+def _rankings_row(**extra):
+    return {
+        "power_rank": 1, "team_name": "Team A", "record": "1-0-0", "overall_wins": "1-0",
+        "consistency": 1, "ppg": 100.0, "ros_strength": "N/A", "pr_score": 5.2, **extra,
+    }
+
+
+@patch("app.get_all_season_weeks", return_value={})
+@patch("app.get_season_weeks", return_value=[{"week": 1, "label": "Week 1"}])
+@patch("app.get_rankings")
+@patch("app.ensure_week_snapshot", return_value=Snapshot(season=2024, week=1))
+@patch("app.get_available_seasons", return_value=[2024])
+@patch("app.discover_available_seasons", return_value=[2024])
+def test_playoff_pct_column_shows_only_for_weeks_that_have_espn_odds(
+    _discover, _seasons, _snapshot, mock_get_rankings, _weeks, _all_weeks, monkeypatch
+):
+    monkeypatch.setenv("LEAGUE_ID", "123")
+    client = flask_app.test_client()
+
+    mock_get_rankings.return_value = ([_rankings_row(playoff_pct=87.3)], None)
+    page = client.get("/").data
+    assert b"87.3%" in page
+    assert page.count(b"Playoff %") == 2  # the table column and the legend
+
+    mock_get_rankings.return_value = ([_rankings_row()], None)
+    page = client.get("/").data
+    assert b"87.3%" not in page
+    assert page.count(b"Playoff %") == 1  # only the legend, no table column

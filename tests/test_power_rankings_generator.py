@@ -252,3 +252,39 @@ def test_overall_wins_include_teams_on_bye():
     assert (overall_wins[1], overall_losses[1]) == (2, 0)
     assert (overall_wins[3], overall_losses[3]) == (1, 1)
     assert (overall_wins[2], overall_losses[2]) == (0, 2)
+
+
+def _odds_league(pcts):
+    teams = [
+        {"id": tid, "name": f"Team {tid}", "record": {"overall": {"wins": 0, "losses": 0, "ties": 0}},
+         "currentSimulationResults": {"playoffPct": pct}}
+        for tid, pct in pcts.items()
+    ]
+    schedule = [{
+        "matchupPeriodId": 1, "playoffTierType": "NONE", "winner": "HOME",
+        "home": {"teamId": 1, "totalPoints": 120.0}, "away": {"teamId": 2, "totalPoints": 90.0},
+    }]
+    return {"teams": teams, "schedule": schedule}
+
+
+def test_parse_espn_playoff_odds_reads_fractions_and_percents():
+    from power_rankings_generator import parse_espn_playoff_odds
+    fractions = [{"id": 1, "currentSimulationResults": {"playoffPct": 0.873}},
+                 {"id": 2, "currentSimulationResults": {"playoffPct": 0.127}}]
+    percents = [{"id": 1, "currentSimulationResults": {"playoffPct": 87.3}},
+                {"id": 2, "currentSimulationResults": {"playoffPct": 12.7}}]
+    assert parse_espn_playoff_odds(fractions) == {1: 87.3, 2: 12.7}
+    assert parse_espn_playoff_odds(percents) == {1: 87.3, 2: 12.7}
+    assert parse_espn_playoff_odds([{"id": 1}, {"id": 2, "currentSimulationResults": {}}]) == {}
+
+
+def test_espn_playoff_odds_are_shown_but_never_change_the_score():
+    # Team 2 has much better ESPN playoff odds, but loses the only game.
+    data = _odds_league({1: 0.05, 2: 0.95})
+    without = calculate_power_rankings(data)
+    with_odds = calculate_power_rankings(data, include_playoff_odds=True)
+
+    assert [(t["team_id"], t["pr_score"], t["power_rank"]) for t in with_odds] == \
+        [(t["team_id"], t["pr_score"], t["power_rank"]) for t in without]
+    assert {t["team_id"]: t["playoff_pct"] for t in with_odds} == {1: 5.0, 2: 95.0}
+    assert all("playoff_pct" not in t for t in without)
