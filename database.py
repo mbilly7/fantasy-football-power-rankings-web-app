@@ -15,6 +15,8 @@ Session = sessionmaker()
 
 # Bump whenever power_rankings_generator changes its output, so cached weeks are recomputed.
 RANKINGS_VERSION = 3
+# Bump whenever playoff_odds changes its output, so saved title odds are recalculated (rankings stay as saved).
+PLAYOFF_ODDS_VERSION = 1
 
 class WeeklyRankings(Base):
     __tablename__ = 'weekly_rankings'
@@ -27,6 +29,20 @@ class WeeklyRankings(Base):
     season = Column(Integer)
     rankings = Column(Text)  # JSON string
     version = Column(Integer, nullable=True)  # RANKINGS_VERSION used to calculate the row
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class PlayoffOdds(Base):
+    """
+    Title odds saved with a week's rankings. odds is JSON: a list of teams still alive, or null for a week
+    with no odds (the regular season wasn't over yet, or the bracket couldn't be worked out).
+    """
+    __tablename__ = "playoff_odds"
+    league_id = Column(String(64), primary_key=True)
+    season = Column(Integer, primary_key=True, autoincrement=False)
+    week = Column(Integer, primary_key=True, autoincrement=False)
+    odds = Column(Text)
+    version = Column(Integer, nullable=True)
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 
@@ -443,3 +459,34 @@ def get_all_season_weeks(league_id):
             row.season: json.loads(row.weeks)
             for row in session.query(SeasonWeeks).filter_by(league_id=league_id).all()
         }
+
+
+def save_playoff_odds(league_id, season, week, odds):
+    """Save a week's title odds (a list of teams, or None for a week without odds)."""
+    league_id = _league_key(league_id)
+    with Session() as session:
+        row = session.get(PlayoffOdds, (league_id, season, week)) or PlayoffOdds(
+            league_id=league_id, season=season, week=week
+        )
+        row.odds = json.dumps(odds)
+        row.version = PLAYOFF_ODDS_VERSION
+        row.updated_at = datetime.now(timezone.utc)
+        session.add(row)
+        session.commit()
+    logger.info(
+        "Saved title odds for league_id=%s season=%s week=%s (%s)",
+        league_id, season, week, f"{len(odds)} team(s)" if odds else "none",
+    )
+
+
+def get_playoff_odds(league_id, season, week):
+    """
+    A week's saved title odds as (saved, odds). saved is False if they haven't been worked out for this week
+    (or were by an older PLAYOFF_ODDS_VERSION); odds is None for a week without odds.
+    """
+    league_id = _league_key(league_id)
+    with Session() as session:
+        row = session.get(PlayoffOdds, (league_id, season, week))
+        if row is None or row.version != PLAYOFF_ODDS_VERSION:
+            return False, None
+        return True, json.loads(row.odds)

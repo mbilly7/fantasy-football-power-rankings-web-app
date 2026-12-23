@@ -59,6 +59,32 @@
     <div class="alert alert-info" role="status">{{ pending_note }}</div>
     {% endif %}
 
+    {% if title_odds %}
+    <div id="title-odds" class="card mb-4">
+        <div class="card-header"><strong>Title odds</strong> after {{ selected_week_label }}</div>
+        <table class="table table-sm mb-0">
+            <thead>
+                <tr>
+                    <th>Team</th>
+                    <th>Seed</th>
+                    <th>Reach final</th>
+                    <th>Win title</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for team in title_odds %}
+                <tr>
+                    <td>{{ team.team_name }}</td>
+                    <td>{{ team.seed }}</td>
+                    <td>{{ "%.1f"|format(team.final_pct) }}%</td>
+                    <td>{{ "%.1f"|format(team.title_pct) }}%</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+
     {% if teams %}
     <table id="rankings-table" class="table table-striped table-bordered table-hover">
         <caption class="text-right text-muted">
@@ -124,6 +150,9 @@
             </li>
             <li class="list-group-item">
                 <strong>ROS Strength:</strong> Rest-of-Season roster strength ranking from FantasyPros (lower rank is better). Historical weeks may show N/A when point-in-time ROS data is unavailable.
+            </li>
+            <li class="list-group-item">
+                <strong>Title odds:</strong> Shown from the last regular-season week on, for teams still alive in the playoffs. Each team's chance to reach the final and win the title, playing out the rest of the bracket with how every team has scored this season (its average and how much its weekly score varies). Games already played count as played, and each Wednesday's posted week keeps the odds it had then.
             </li>
             <li class="list-group-item">
                 <strong>PR Score:</strong> The composite power ranking score, calculated by ranking each stat and weighting them (lower is better).
