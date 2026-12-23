@@ -1,0 +1,38 @@
+# Runs the unit tests on every pull request to main and every push to main.
+# Turn on "Require status checks to pass" for main in the repo's branch settings and pick "Unit tests"
+# to block merging a pull request whose tests fail.
+# Needs no secrets: tests use an in-memory SQLite database and never call ESPN or FantasyPros.
+name: Tests
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Run tests
+        run: python -m pytest tests/ -v
