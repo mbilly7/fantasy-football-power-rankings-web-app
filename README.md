@@ -68,6 +68,7 @@ The latest completed week of a season in progress is calculated and saved once, 
 
 - **When it's posted:** the GitHub Actions workflow in `.github/workflows/post-weekly-rankings.yml` calls `POST /tasks/post-week` every Wednesday morning from September through January (it doesn't run in the offseason). If that call doesn't run, the first page visit after 6 AM ET posts the week instead. To post by hand, run the workflow from the Actions tab, or locally run `flask --app app post-week`.
 - **ROS strength:** FantasyPros only has today's rest-of-season ranks, so they're used for the week being posted now, playoff rounds included, and never for past weeks. If FantasyPros has no ranks when a regular-season week is due, the app keeps trying on later requests and posts the week without ROS from Thursday 6 AM ET. From the last regular-season week on, the week is posted on time without ROS instead of waiting.
+- **Checking FantasyPros:** run `flask --app app check-fantasypros` to ask FantasyPros once with your `FANTASYPROS_KEY` and see what came back: the number of teams it ranked, or why it ranked none (its error message, with the key left out). The app logs the same reason whenever FantasyPros sends no ranks.
 - **Changing the time:** `POSTING_WEEKDAY`, `POSTING_HOUR` and `POSTING_TIMEZONE` in `app.py`, plus the workflow's schedule (in UTC).
 
 ## Title odds
